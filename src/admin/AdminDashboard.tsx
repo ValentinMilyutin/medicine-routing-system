@@ -9,10 +9,11 @@ import type { AdminUser } from "./admin-api";
 import AdminDrafts from "./AdminDrafts";
 
 const AdminDocuments = lazy(() => import("./AdminDocuments"));
+const AdminDocumentWorkshop = lazy(() => import("./AdminDocumentWorkshop"));
 const AdminFeedback = lazy(() => import("./AdminFeedback"));
 const AdminStats = lazy(() => import("./AdminStats"));
 
-type AdminSection = "routes" | "documents" | "feedback" | "stats";
+type AdminSection = "routes" | "documents" | "workshop" | "feedback" | "stats";
 
 export default function AdminDashboard(props: {
   user: AdminUser;
@@ -81,6 +82,7 @@ export default function AdminDashboard(props: {
         {([
           ["routes", "Маршруты"],
           ["documents", "Документы"],
+          ["workshop", "Документы для обработки"],
           ["feedback", "Обратная связь"],
           ["stats", "Статистика"],
         ] as const).map(([id, label]) => (
@@ -88,6 +90,7 @@ export default function AdminDashboard(props: {
             key={id}
             type="button"
             onClick={() => setSection(id)}
+            aria-current={section === id ? "page" : undefined}
             className={`whitespace-nowrap rounded-2xl px-4 py-2 text-sm font-medium ${
               section === id
                 ? "bg-neutral-900 text-white"
@@ -224,6 +227,7 @@ export default function AdminDashboard(props: {
       {section !== "routes" && (
         <Suspense fallback={<div className="rounded-3xl border border-neutral-200 bg-white p-5 text-sm text-neutral-600 shadow-sm">Загрузка раздела…</div>}>
           {section === "documents" && <AdminDocuments />}
+          {section === "workshop" && <AdminDocumentWorkshop />}
           {section === "feedback" && <AdminFeedback />}
           {section === "stats" && <AdminStats />}
         </Suspense>
