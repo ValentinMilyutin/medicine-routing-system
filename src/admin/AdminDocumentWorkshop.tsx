@@ -10,6 +10,7 @@ import {
   workshopDownloadUrl,
   WorkshopApiError,
 } from "./admin-workshop-api";
+import AdminWorkshopJobs from "./AdminWorkshopJobs";
 
 const MAX_SELECTION = 10;
 const fileInputId = "workshop-file-input";
@@ -174,7 +175,7 @@ export default function AdminDocumentWorkshop() {
           Загрузите опубликованные приказы и приложения в PDF или DOCX. Не загружайте сведения о пациентах и другие закрытые документы.
         </p>
         <p className="mt-2 text-sm text-neutral-600">
-          Файлы сохраняются отдельно от архива и доступны только администраторам. Автоматической обработки и отправки в OpenAI пока нет. Файлы можно скачать для ручного запуска прототипа.
+          Файлы сохраняются отдельно от архива и доступны только администраторам. Загрузка сама по себе не запускает обработку и не отправляет файлы в OpenAI.
         </p>
         {blockedMessage && <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{blockedMessage}</p>}
         <form onSubmit={uploadSelected} className="mt-5 space-y-4">
@@ -259,6 +260,7 @@ export default function AdminDocumentWorkshop() {
           <button type="button" className={`${shortButton} mt-3`} disabled={list.loading || uploading} onClick={() => void refreshList(list.cursor ?? undefined)}>Показать ещё</button>
         )}
       </section>
+      <AdminWorkshopJobs files={blocked ? [] : list.files} filesUnavailable={blocked} moreFiles={Boolean(list.cursor)} />
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import AdminDocumentWorkshop from "../../src/admin/AdminDocumentWorkshop";
+import { listWorkshopJobs } from "../../src/admin/admin-workshop-jobs-api";
 import {
   listWorkshopFiles,
   uploadWorkshopFile,
@@ -17,6 +18,12 @@ vi.mock("../../src/admin/admin-workshop-api", async (importOriginal) => {
     uploadWorkshopFile: vi.fn(),
   };
 });
+
+vi.mock("../../src/admin/admin-workshop-jobs-api", () => ({
+  listWorkshopJobs: vi.fn(),
+  createWorkshopJob: vi.fn(),
+  workshopJobResultUrl: vi.fn(),
+}));
 
 function uploadedFile(name: string, path = `workshop/${name}`) {
   return { name, path, size: 999, uploadedAt: "2026-01-01T12:00:00.000Z" };
@@ -33,6 +40,7 @@ describe("закрытая загрузка документов для обра
   beforeEach(() => {
     vi.mocked(listWorkshopFiles).mockReset().mockResolvedValue({ files: [], cursor: null });
     vi.mocked(uploadWorkshopFile).mockReset().mockResolvedValue(undefined);
+    vi.mocked(listWorkshopJobs).mockReset().mockResolvedValue({ jobs: [], workerConfigured: true });
   });
 
   it("не загружает при выборе и отправляет только оставленные файлы после подтверждения", async () => {

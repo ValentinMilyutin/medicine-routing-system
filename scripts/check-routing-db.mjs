@@ -40,10 +40,14 @@ const tables = await queryWithRetry(`
        'normative_document_references',
        'normative_document_relations',
        'usage_daily_stats',
-       'operations_admin_audit_log'
+       'operations_admin_audit_log',
+       'workshop_document_jobs'
      )
    ORDER BY table_name
 `);
+if (tables.length !== 12) {
+  throw new Error(`Ожидались 12 таблиц, обнаружено: ${tables.length}. Проверьте миграции.`);
+}
 const counts = await queryWithRetry(`
   SELECT
     (SELECT count(*)::integer FROM routing_content_versions) AS versions,
@@ -51,13 +55,10 @@ const counts = await queryWithRetry(`
     (SELECT count(*)::integer FROM routing_admin_audit_log) AS audit_events,
     (SELECT count(*)::integer FROM normative_documents) AS documents,
     (SELECT count(*)::integer FROM routing_feedback) AS feedback,
-    (SELECT count(*)::integer FROM feedback_recipients) AS recipients
+    (SELECT count(*)::integer FROM feedback_recipients) AS recipients,
+    (SELECT count(*)::integer FROM workshop_document_jobs) AS workshop_jobs
 `);
 
-if (tables.length !== 11) {
-  throw new Error(`Ожидались 11 таблиц, обнаружено: ${tables.length}.`);
-}
-
 console.log(
-  `Neon готов: 11 таблиц; версии=${counts[0].versions}, ревизии=${counts[0].revisions}, аудит=${counts[0].audit_events}, документы=${counts[0].documents}, обращения=${counts[0].feedback}, получатели=${counts[0].recipients}.`,
+  `Neon готов: 12 таблиц; версии=${counts[0].versions}, ревизии=${counts[0].revisions}, аудит=${counts[0].audit_events}, документы=${counts[0].documents}, обращения=${counts[0].feedback}, получатели=${counts[0].recipients}, задания=${counts[0].workshop_jobs}.`,
 );
