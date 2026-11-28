@@ -13,6 +13,7 @@ const MAX_INPUT_BYTES = 60_000_000;
 const MAX_RESULT_BYTES = 50_000_000;
 const ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PREFIX = "routing-workshop-";
+export const DEFAULT_WORKSHOP_PROCESSOR = fileURLToPath(new URL("../document-processor/process_batch.py", import.meta.url));
 
 class JobError extends Error {
   constructor(code) {
@@ -45,6 +46,9 @@ function sourceName(path) {
 export function makeManifest(spec) {
   if (!Array.isArray(spec?.documents) || !Array.isArray(spec.comparisons) ||
       spec.documents.length < 1 || spec.documents.length > 10 || spec.comparisons.length > 10 ||
+      (spec.compareVersions !== undefined && typeof spec.compareVersions !== "boolean") ||
+      (spec.compareVersions === true && spec.documents.length < 2) ||
+      (spec.compareVersions === false && spec.comparisons.length > 0) ||
       !["local", "openai"].includes(spec.recognition) ||
       (spec.recognition === "local" ? spec.maxRequests !== 0 :
         !Number.isInteger(spec.maxRequests) || spec.maxRequests < 1 || spec.maxRequests > 20)) throw new JobError("invalid_input");
@@ -56,7 +60,6 @@ export function makeManifest(spec) {
     ids.set(doc.path, { id, kind: doc.kind });
     return { file: `sources/${id}.${ext}`, label, kind: doc.kind, document_date: doc.documentDate };
   });
-  if (spec.recognition === "openai" && !documents.some(({ file }) => file.endsWith(".pdf"))) throw new JobError("invalid_input");
   const comparisons = spec.comparisons.map((pair) => {
     const before = ids.get(pair.before);
     const after = ids.get(pair.after);
@@ -75,7 +78,9 @@ export function resultSummary(summary, count, requestLimit) {
   if (!Number.isInteger(requestsAttempted) || requestsAttempted < 0 || requestsAttempted > requestLimit) throw new JobError("processing_failed");
   const reviewPages = pages.filter((page) => page?.status !== "native").length;
   const comparisonReview = summary.comparisons.some((pair) => pair?.status !== "complete");
-  return { status: reviewPages || comparisonReview ? "review" : "complete", requestsAttempted, reviewPages, files: count + 1 };
+  const orderingReview = summary.comparison_selection?.mode === "automatic" &&
+    summary.comparison_selection.requires_review === true;
+  return { status: reviewPages || comparisonReview || orderingReview ? "review" : "complete", requestsAttempted, reviewPages, files: count + 1 };
 }
 
 async function request(config, { body, source, job, signal } = {}) {
@@ -129,16 +134,24 @@ async function writeSource(config, job, source, target, remaining, signal) {
   }
 }
 
-async function invokeProcessor(config, spec, root, signal) {
+export function workshopProcessorArgs(config, spec, root) {
   const args = [config.processor, join(root, "manifest.json"), "--output", join(root, "output"), "--zip"];
+  if (spec.compareVersions === true && spec.comparisons.length === 0) args.push("--auto-compare");
+  if (spec.recognition === "openai") {
+    args.push("--live", "--model", config.model, "--max-requests", String(spec.maxRequests));
+    if (config.openaiKeyFile) args.push("--key-file", config.openaiKeyFile);
+  }
+  return args;
+}
+
+async function invokeProcessor(config, spec, root, signal) {
   if (spec.recognition === "openai") {
     if (!config.openaiKeyFile && !process.env.OPENAI_API_KEY) throw new JobError("api_not_configured");
     if (config.openaiKeyFile && !(await access(config.openaiKeyFile, constants.R_OK).then(() => true, () => false))) {
       throw new JobError("api_not_configured");
     }
-    args.push("--live", "--model", config.model, "--max-requests", String(spec.maxRequests));
-    if (config.openaiKeyFile) args.push("--key-file", config.openaiKeyFile);
   }
+  const args = workshopProcessorArgs(config, spec, root);
   const childEnv = { ...process.env };
   for (const name of Object.keys(childEnv)) {
     if (/^(?:WORKSHOP_|VERCEL_|ADMIN_|BLOB_READ_WRITE_TOKEN$|DATABASE_URL$)/i.test(name) ||
@@ -258,10 +271,10 @@ async function main() {
   const config = {
     token, endpoint: workerEndpoint(values.site), model: values.model ?? "gpt-5.4-mini", signal: stop.signal,
     openaiKeyFile: values["openai-key-file"] ? resolve(values["openai-key-file"]) : undefined,
-    processor: resolve(values.processor ?? fileURLToPath(new URL("../../minzdrav-docs-prototype/process_batch.py", import.meta.url))),
+    processor: resolve(values.processor ?? DEFAULT_WORKSHOP_PROCESSOR),
     python: values.python ?? (hasBundle ? bundledWindowsPython : process.platform === "win32" ? "python" : "python3"),
   };
-  if (!await access(config.processor).then(() => true, () => false)) throw new Error("Document processor not found. Pass its process_batch.py as --processor.");
+  if (!await access(config.processor).then(() => true, () => false)) throw new Error("Document processor not found. Restore document-processor/process_batch.py or supply --processor.");
   const interrupt = () => stop.abort();
   process.once("SIGINT", interrupt);
   process.once("SIGTERM", interrupt);

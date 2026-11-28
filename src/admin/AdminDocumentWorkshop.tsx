@@ -175,7 +175,7 @@ export default function AdminDocumentWorkshop() {
           Загрузите опубликованные приказы и приложения в PDF или DOCX. Не загружайте сведения о пациентах и другие закрытые документы.
         </p>
         <p className="mt-2 text-sm text-neutral-600">
-          Файлы сохраняются отдельно от архива и доступны только администраторам. Загрузка сама по себе не запускает обработку и не отправляет файлы в OpenAI.
+          Файлы сохраняются отдельно от архива и доступны только администраторам. Загрузка сама по себе не запускает ни распознавание, ни сравнение документов.
         </p>
         {blockedMessage && <p role="alert" className="mt-3 rounded-xl bg-red-50 p-3 text-sm text-red-800">{blockedMessage}</p>}
         <form onSubmit={uploadSelected} className="mt-5 space-y-4">

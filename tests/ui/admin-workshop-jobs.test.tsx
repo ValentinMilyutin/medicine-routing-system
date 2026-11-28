@@ -24,6 +24,7 @@ const amendment = file("Поправка.docx");
 const localSpec: WorkshopJobSpec = {
   documents: [{ path: base.path, kind: "revision", documentDate: null }],
   comparisons: [],
+  compareVersions: false,
   recognition: "local",
   maxRequests: 0,
 };
@@ -35,21 +36,22 @@ async function select(user: ReturnType<typeof userEvent.setup>, doc: WorkshopFil
 }
 
 const startLabel = "Запустить обработку";
-const aiLabel = "Разрешить распознавание через OpenAI для этого задания";
+const ocrLabel = "Распознать сканы и изображения (OCR)";
 
 describe("запуск обработки загруженных файлов", () => {
   beforeEach(() => {
     vi.mocked(listWorkshopJobs).mockReset().mockResolvedValue({ jobs: [], workerConfigured: true });
-    vi.mocked(createWorkshopJob).mockReset().mockResolvedValue(queuedJob);
+    vi.mocked(createWorkshopJob).mockReset().mockImplementation(async (spec) => ({ ...queuedJob, spec }));
   });
 
   afterEach(() => vi.useRealTimers());
 
-  it("без явных пар и согласия не добавляет сравнение и не включает OpenAI", async () => {
+  it("для одного файла не включает сравнение и OCR по умолчанию", async () => {
     const user = userEvent.setup();
     render(<AdminWorkshopJobs files={[base, amendment]} />);
     await select(user, base);
-    expect(screen.getByRole("checkbox", { name: aiLabel })).not.toBeChecked();
+    expect(screen.getByRole("checkbox", { name: ocrLabel })).not.toBeChecked();
+    expect(screen.queryByText(/OpenAI/)).not.toBeInTheDocument();
     expect(createWorkshopJob).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: startLabel }));
     expect(createWorkshopJob).toHaveBeenCalledExactlyOnceWith(localSpec);
@@ -61,17 +63,18 @@ describe("запуск обработки загруженных файлов", 
     const user = userEvent.setup();
     render(<AdminWorkshopJobs files={[base, amendment]} />);
     await select(user, amendment);
-    expect(screen.getByRole("checkbox", { name: aiLabel })).toBeDisabled();
+    expect(screen.getByRole("checkbox", { name: ocrLabel })).toBeEnabled();
     await select(user, base);
     await user.selectOptions(screen.getByLabelText(`Тип документа ${amendment.name}`), "amendment");
-    fireEvent.change(screen.getByLabelText(`Дата документа ${base.name}`), { target: { value: "2024-07-16" } });
+    fireEvent.change(screen.getByLabelText(`Дата для справки ${base.name}`), { target: { value: "2024-07-16" } });
+    await user.click(screen.getByText("Уточнить пары вручную"));
     await user.selectOptions(screen.getByLabelText("До", { exact: true }), base.path);
     await user.selectOptions(screen.getByLabelText("После", { exact: true }), amendment.path);
     await user.click(screen.getByRole("button", { name: "Добавить пару" }));
     expect(screen.getByText("Акт с поправками")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("checkbox", { name: aiLabel }));
-    expect(screen.getByText(/Запросы могут быть платными/)).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: ocrLabel }));
+    expect(screen.getByText(/внешний OpenAI API/)).toHaveTextContent("Запросы могут расходовать кредиты");
     fireEvent.change(screen.getByRole("spinbutton", { name: "Лимит запросов на задание" }), { target: { value: "0" } });
     expect(screen.getByRole("button", { name: startLabel })).toBeDisabled();
     fireEvent.change(screen.getByRole("spinbutton", { name: "Лимит запросов на задание" }), { target: { value: "3" } });
@@ -82,10 +85,84 @@ describe("запуск обработки загруженных файлов", 
         { path: base.path, kind: "revision", documentDate: "2024-07-16" },
       ],
       comparisons: [{ before: base.path, after: amendment.path, mode: "amendment" }],
+      compareVersions: true,
       recognition: "openai",
       maxRequests: 3,
     });
-    await waitFor(() => expect(screen.getByRole("checkbox", { name: aiLabel })).not.toBeChecked());
+    await waitFor(() => expect(screen.getByRole("checkbox", { name: ocrLabel })).not.toBeChecked());
+  });
+
+  it("позволяет явно включить OCR даже для задания только с DOCX", async () => {
+    const user = userEvent.setup();
+    render(<AdminWorkshopJobs files={[amendment]} />);
+    const ocr = screen.getByRole("checkbox", { name: ocrLabel });
+    expect(ocr).toBeDisabled();
+    await select(user, amendment);
+    expect(ocr).toBeEnabled();
+    expect(ocr).not.toBeChecked();
+    await user.click(ocr);
+    expect(screen.getByText(/внешний OpenAI API/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: startLabel }));
+    expect(createWorkshopJob).toHaveBeenCalledExactlyOnceWith({
+      documents: [{ path: amendment.path, kind: "revision", documentDate: null }],
+      comparisons: [],
+      compareVersions: false,
+      recognition: "openai",
+      maxRequests: 5,
+    });
+    expect(await screen.findByText(/Только восстановление · OCR включено/)).toBeInTheDocument();
+  });
+
+  it("для двух файлов отправляет автоматическое сравнение без ручных пар", async () => {
+    const user = userEvent.setup();
+    render(<AdminWorkshopJobs files={[base, amendment]} />);
+    await select(user, amendment);
+    await select(user, base);
+    expect(screen.getByRole("radio", { name: "Сравнить редакции" })).toBeChecked();
+    expect(screen.getByText(/внутри документов, а не по именам файлов/)).toBeInTheDocument();
+    expect(screen.getByText("Уточнить пары вручную").closest("details")).not.toHaveAttribute("open");
+    const submit = screen.getByRole("button", { name: startLabel });
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+    expect(createWorkshopJob).toHaveBeenCalledExactlyOnceWith({
+      documents: [
+        { path: amendment.path, kind: "revision", documentDate: null },
+        { path: base.path, kind: "revision", documentDate: null },
+      ],
+      comparisons: [],
+      compareVersions: true,
+      recognition: "local",
+      maxRequests: 0,
+    });
+    expect(await screen.findByText(/Автоматическое сравнение · Без OCR/)).toBeInTheDocument();
+  });
+
+  it("при выборе только восстановления не сравнивает даже уже добавленные пары", async () => {
+    const user = userEvent.setup();
+    render(<AdminWorkshopJobs files={[base, amendment]} />);
+    await select(user, base);
+    await select(user, amendment);
+    const submit = screen.getByRole("button", { name: startLabel });
+    await user.click(screen.getByText("Уточнить пары вручную"));
+    await user.selectOptions(screen.getByLabelText("До", { exact: true }), base.path);
+    await user.selectOptions(screen.getByLabelText("После", { exact: true }), amendment.path);
+    await user.click(screen.getByRole("button", { name: "Добавить пару" }));
+    expect(screen.getByText("Уточнить пары вручную (1)")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("radio", { name: "Только восстановление" }));
+    expect(screen.queryByText(/Уточнить пары вручную/)).not.toBeInTheDocument();
+    expect(submit).toBeEnabled();
+    await user.click(submit);
+    expect(createWorkshopJob).toHaveBeenCalledExactlyOnceWith({
+      documents: [
+        { path: base.path, kind: "revision", documentDate: null },
+        { path: amendment.path, kind: "revision", documentDate: null },
+      ],
+      comparisons: [],
+      compareVersions: false,
+      recognition: "local",
+      maxRequests: 0,
+    });
   });
 
   it("объясняет отсутствие настроенного обработчика и запрещает новый запуск", async () => {
@@ -125,7 +202,7 @@ describe("запуск обработки загруженных файлов", 
     expect(screen.getByText("Выполняется")).toBeInTheDocument();
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByText("Нужна ручная сверка")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Скачать ZIP" })).toHaveAttribute("href", `/api/admin/document-jobs?result=${id}`);
+    expect(screen.getByRole("link", { name: "Скачать ZIP с документами и отчётом" })).toHaveAttribute("href", `/api/admin/document-jobs?result=${id}`);
     await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
     expect(listWorkshopJobs).toHaveBeenCalledTimes(3);
   });

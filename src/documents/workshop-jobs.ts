@@ -13,6 +13,8 @@ export type WorkshopJobStatus = "queued" | "running" | "complete" | "review" | "
 export type WorkshopJobSpec = {
   documents: { path: string; kind: WorkshopDocumentKind; documentDate: string | null }[];
   comparisons: { before: string; after: string; mode: WorkshopDocumentKind }[];
+  // Absent on older jobs: use only the pairs explicitly supplied in comparisons.
+  compareVersions?: boolean;
   recognition: "local" | "openai";
   maxRequests: number;
 };
@@ -76,6 +78,9 @@ export function parseWorkshopJobSpec(value: unknown): WorkshopJobSpec | null {
   if (!spec || !Array.isArray(spec.documents) || !Array.isArray(spec.comparisons) ||
       spec.documents.length < 1 || spec.documents.length > WORKSHOP_JOB_MAX_DOCUMENTS ||
       spec.comparisons.length > WORKSHOP_JOB_MAX_PAIRS ||
+      (spec.compareVersions !== undefined && typeof spec.compareVersions !== "boolean") ||
+      (spec.compareVersions === true && spec.documents.length < 2) ||
+      (spec.compareVersions === false && spec.comparisons.length > 0) ||
       (spec.recognition !== "local" && spec.recognition !== "openai") ||
       typeof spec.maxRequests !== "number" || !Number.isInteger(spec.maxRequests) ||
       (spec.recognition === "local" ? spec.maxRequests !== 0 : spec.maxRequests < 1 || spec.maxRequests > WORKSHOP_JOB_MAX_REQUESTS)) {
@@ -83,17 +88,13 @@ export function parseWorkshopJobSpec(value: unknown): WorkshopJobSpec | null {
   }
   const documents: WorkshopJobSpec["documents"] = [];
   const byPath = new Map<string, WorkshopDocumentKind>();
-  let hasPdf = false;
   for (const item of spec.documents) {
     const doc = record(item);
     if (!doc || typeof doc.path !== "string" || !kind(doc.kind) || !validDate(doc.documentDate) || byPath.has(doc.path)) return null;
-    const parsed = parseWorkshopPath(doc.path);
-    if (!parsed) return null;
-    if (parsed.mimeType === "application/pdf") hasPdf = true;
+    if (!parseWorkshopPath(doc.path)) return null;
     byPath.set(doc.path, doc.kind);
     documents.push({ path: doc.path, kind: doc.kind, documentDate: doc.documentDate });
   }
-  if (spec.recognition === "openai" && !hasPdf) return null;
 
   const comparisons: WorkshopJobSpec["comparisons"] = [];
   const seen = new Set<string>();
@@ -106,5 +107,8 @@ export function parseWorkshopJobSpec(value: unknown): WorkshopJobSpec | null {
     seen.add(key);
     comparisons.push({ before: pair.before, after: pair.after, mode: pair.mode });
   }
-  return { documents, comparisons, recognition: spec.recognition, maxRequests: spec.maxRequests };
+  return {
+    documents, comparisons, recognition: spec.recognition, maxRequests: spec.maxRequests,
+    ...(typeof spec.compareVersions === "boolean" ? { compareVersions: spec.compareVersions } : {}),
+  };
 }

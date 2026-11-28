@@ -149,6 +149,28 @@ describe("административный API заданий мастерско
     expect(params).toEqual([expect.any(String), JSON.stringify(SPEC), 12, 4]);
   });
 
+  it("сохраняет выбор автоматического сравнения или восстановления в JSON задания", async () => {
+    const second = workshopPath(LEASE, "Приказ 2.pdf")!;
+    for (const compareVersions of [true, false]) {
+      const spec: WorkshopJobSpec = {
+        ...SPEC, compareVersions,
+        documents: [...SPEC.documents, { path: second, kind: "revision", documentDate: null }],
+      };
+      sql.query.mockClear();
+      sql.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]).mockResolvedValueOnce([jobRecord({ spec })]);
+      const response = await handler.fetch(post(spec));
+      expect(response.status).toBe(201);
+      expect(await response.json()).toMatchObject({ job: { spec: { compareVersions } } });
+      expect(JSON.parse(sql.query.mock.calls[2][1][1])).toEqual(spec);
+    }
+    sql.query.mockClear();
+    for (const compareVersions of [true, "false", null]) {
+      // The spec has only one document, so explicit auto-comparison is invalid.
+      expect((await handler.fetch(post({ ...SPEC, compareVersions }))).status).toBe(400);
+    }
+    expect(sql.query).not.toHaveBeenCalled();
+  });
+
   it("отклоняет произвольный источник, завышенный лимит и большой запрос", async () => {
     const remote = { ...SPEC, documents: [{ path: "https://other.example/document.pdf", kind: "revision", documentDate: null }] };
     const abusiveBudget = { ...SPEC, recognition: "openai", maxRequests: 101 };

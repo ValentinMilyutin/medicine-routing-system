@@ -1,8 +1,8 @@
 // @vitest-environment node
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { makeManifest, resultSummary, runNextWorkshopJob, workerEndpoint } from "../../scripts/workshop-worker.mjs";
+import { DEFAULT_WORKSHOP_PROCESSOR, makeManifest, resultSummary, runNextWorkshopJob, workerEndpoint, workshopProcessorArgs } from "../../scripts/workshop-worker.mjs";
 import { workshopPath } from "../../src/documents/workshop-files";
 import { parseWorkshopJobSpec, type WorkshopJobSpec } from "../../src/documents/workshop-jobs";
 
@@ -46,9 +46,63 @@ describe("document workshop jobs", () => {
     expect(parseWorkshopJobSpec(spec)).toEqual(spec);
     expect(parseWorkshopJobSpec({ ...spec, maxRequests: 1 })).toBeNull();
     expect(parseWorkshopJobSpec({ ...spec, recognition: "openai", maxRequests: 21 })).toBeNull();
-    expect(parseWorkshopJobSpec({ ...spec, recognition: "openai", maxRequests: 1, documents: [spec.documents[1]], comparisons: [] })).toBeNull();
     expect(parseWorkshopJobSpec({ ...spec, documents: [{ ...spec.documents[0], documentDate: "2025-02-29" }] })).toBeNull();
     expect(parseWorkshopJobSpec({ ...spec, comparisons: [{ before: after, after: before, mode: "revision" }] })).toBeNull();
+  });
+
+  it("accepts explicitly opted-in DOCX-only OCR through both validation layers", () => {
+    const wordOnly: WorkshopJobSpec = {
+      documents: [spec.documents[1]], comparisons: [], recognition: "openai", maxRequests: 2,
+    };
+    expect(parseWorkshopJobSpec(wordOnly)).toEqual(wordOnly);
+    expect(makeManifest(wordOnly)).toEqual({
+      documents: [{ file: "sources/D01.docx", label: "Демо изменения.docx", document_date: null, kind: "amendment" }],
+      comparisons: [],
+    });
+    for (const maxRequests of [0, 2.5, 21]) {
+      expect(parseWorkshopJobSpec({ ...wordOnly, maxRequests })).toBeNull();
+      expect(() => makeManifest({ ...wordOnly, maxRequests })).toThrow("invalid_input");
+    }
+  });
+
+  it("uses the staged processor instead of silently falling back to v1", () => {
+    expect(basename(DEFAULT_WORKSHOP_PROCESSOR)).toBe("process_batch.py");
+    expect(basename(dirname(DEFAULT_WORKSHOP_PROCESSOR))).toBe("document-processor");
+  });
+
+  it("retains the comparison preference while preserving legacy explicit pairs", () => {
+    expect(parseWorkshopJobSpec(spec)).not.toHaveProperty("compareVersions");
+    const auto = { ...spec, comparisons: [], compareVersions: true };
+    const restore = { ...auto, compareVersions: false };
+    expect(parseWorkshopJobSpec(auto)).toEqual(auto);
+    expect(parseWorkshopJobSpec(restore)).toEqual(restore);
+    expect(makeManifest(auto).comparisons).toEqual([]);
+    for (const invalid of [
+      { ...auto, documents: [spec.documents[0]] },
+      { ...spec, compareVersions: false },
+      { ...auto, compareVersions: "true" },
+      { ...auto, compareVersions: null },
+    ]) {
+      expect(parseWorkshopJobSpec(invalid)).toBeNull();
+      expect(() => makeManifest(invalid)).toThrow("invalid_input");
+    }
+    expect(makeManifest({ ...spec, compareVersions: true }).comparisons).toEqual(makeManifest(spec).comparisons);
+  });
+
+  it("passes --auto-compare only when selected and no explicit pairs were supplied", () => {
+    const config = { processor: DEFAULT_WORKSHOP_PROCESSOR, model: "test-model", openaiKeyFile: "dummy-key-file" };
+    const spool = "test-spool";
+    const auto = { ...spec, comparisons: [], compareVersions: true };
+    expect(workshopProcessorArgs(config, auto, spool)).toEqual([
+      DEFAULT_WORKSHOP_PROCESSOR, join(spool, "manifest.json"), "--output", join(spool, "output"), "--zip", "--auto-compare",
+    ]);
+    for (const manualOrRestore of [spec, { ...spec, compareVersions: true }, { ...auto, compareVersions: false }, { ...spec, comparisons: [] }]) {
+      expect(workshopProcessorArgs(config, manualOrRestore, spool)).not.toContain("--auto-compare");
+    }
+    expect(workshopProcessorArgs(config, { ...auto, recognition: "openai", maxRequests: 2 }, spool)).toEqual([
+      DEFAULT_WORKSHOP_PROCESSOR, join(spool, "manifest.json"), "--output", join(spool, "output"), "--zip", "--auto-compare",
+      "--live", "--model", "test-model", "--max-requests", "2", "--key-file", "dummy-key-file",
+    ]);
   });
 
   it("maps server-selected files to safe local names and explicit comparison IDs", () => {
@@ -68,6 +122,19 @@ describe("document workshop jobs", () => {
       .toEqual({ status: "review", requestsAttempted: 1, reviewPages: 1, files: 2 });
     expect(() => resultSummary({ mode: "openai", archive: "results.zip", documents: [{ pages: [{ status: "native" }] }], comparisons: [], requests_attempted: 3 }, 1, 2)).toThrow();
     expect(resultSummary({ mode: "local-only", archive: "results.zip", documents: [{ pages: [{ status: "native" }] }], comparisons: [{ status: "requires_review" }] }, 1, 0).status).toBe("review");
+  });
+
+  it("requests review when automatic ordering remains wholly or partly unresolved", () => {
+    const base = {
+      mode: "local-only", archive: "results.zip",
+      documents: [{ pages: [{ status: "native" }] }, { pages: [{ status: "native" }] }],
+    };
+    for (const comparisons of [[], [{ status: "complete" }]]) {
+      const summary = { ...base, comparisons, comparison_selection: { mode: "automatic", requires_review: true } };
+      expect(resultSummary(summary, 2, 0)).toEqual({ status: "review", requestsAttempted: 0, reviewPages: 0, files: 3 });
+      expect(resultSummary({ ...summary, comparison_selection: { mode: "automatic", requires_review: false } }, 2, 0).status).toBe("complete");
+      expect(resultSummary({ ...base, comparisons }, 2, 0).status).toBe("complete");
+    }
   });
 
   it("streams only the claimed sources and publishes only the leased ZIP", async () => {
@@ -115,7 +182,7 @@ describe("document workshop jobs", () => {
       let saved = false;
       const result = await runNextWorkshopJob({
         ...config, python: process.env.WORKSHOP_SMOKE_PYTHON,
-        processor: resolve("../minzdrav-docs-prototype/process_batch.py"),
+        processor: DEFAULT_WORKSHOP_PROCESSOR,
         async putImpl(_path: string, bytes: Buffer) {
           for (const name of ["D01_recovered.docx", "D02_recovered.docx", "comparison_report.docx"]) {
             expect(bytes.includes(Buffer.from(name))).toBe(true);
